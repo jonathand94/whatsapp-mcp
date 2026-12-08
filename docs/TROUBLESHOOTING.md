@@ -18,6 +18,17 @@ Known operational pain points and how to recover. Each entry: symptom → cause 
 - The QR refreshes in place every ~20 s and the bridge auto-requests a fresh batch when one expires — always scan the code currently on screen. (`pair: timeout` no longer kills the process.)
 - **Windows: QR renders as garbage characters.** Legacy consoles mis-render the compact half-block glyphs under OEM codepages; the bridge already falls back to ANSI block rendering outside Windows Terminal. If it still looks wrong, use [Windows Terminal](https://aka.ms/terminal) — or skip the QR entirely: `.\bin\whatsapp-bridge.exe --pair-phone +15551234567` prints a typed code (phone side: WhatsApp › Linked Devices › Link a Device › "Link with phone number instead").
 
+## `Client outdated (405)`: the bridge stays disconnected
+
+**Symptom.** The log repeats `Client outdated (405) connect failure (client version: 2.3000.…)`, `/api/status` says `connected: false` with `auth_state: "paired"`, and the watchdog's reconnect attempts change nothing.
+
+**Cause.** WhatsApp refuses the WhatsApp Web version the client announces. That version is compiled into the pinned whatsmeow, and WhatsApp retires old ones after a few months. Restarting does not help (it announces the same number), and the session is fine: re-pairing is never the fix.
+
+**Fix.** The bridge reads the current version from web.whatsapp.com before connecting and after a 405 (at most once an hour) and switches to it by itself. The `WA version:` lines in the log say what happened:
+- `now announcing 2.3000.X instead of 2.3000.Y`: it switched and reconnected. Nothing to do.
+- `could not read the current version from web.whatsapp.com`: no network yet, or the page changed. It reads the page again at the next 405 that comes ten minutes or more later.
+- `WhatsApp refused 2.3000.X, the newest version web.whatsapp.com serves`: a newer number cannot fix it; WhatsApp wants more from the client than the number. Upgrade whatsmeow: pin a newer commit in `whatsapp-bridge/go.mod`, review the upstream diff (SECURITY.md, decision 6) and rebuild.
+
 ## "StreamReplaced" disconnect / bridge logs out
 
 **Symptom.** The bridge was running fine, then suddenly logs `StreamReplaced` and stops receiving messages.

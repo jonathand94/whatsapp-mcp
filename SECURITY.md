@@ -44,6 +44,7 @@ This MCP reads and writes your personal WhatsApp. Treat it as equivalent to your
 
 7. **No telemetry.** Zero external network calls except:
    - WhatsApp's multidevice endpoint (required for the tool to function).
+   - The public web.whatsapp.com page, read with a plain GET before the first connection and again after a `Client outdated (405)` refusal (at most once an hour), only for the WhatsApp Web version number it carries. Nothing about the user is sent. See `whatsapp-bridge/waversion.go`.
    - OpenAI Whisper API only if `WHATSAPP_WHISPER_BACKEND=openai-api` is explicitly set (default is local `whisper.cpp`).
    - The host named by `file_url` on a `send_file` / `send_audio` draft, and only when the caller passes one. This is the only call whose destination the caller chooses, which is why it is guarded separately — see decision 11.
 

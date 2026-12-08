@@ -10,7 +10,9 @@
 // Security:
 //   - Binds to 127.0.0.1 only. See config.Validate().
 //   - DB encrypted at rest with SQLCipher. Key from macOS Keychain.
-//   - No outbound network calls except to WhatsApp itself (and optional OpenAI Whisper if opted in).
+//   - No outbound network calls except to WhatsApp itself (its multidevice endpoint, and the
+//     web.whatsapp.com page for the current version number; see waversion.go) and optional
+//     OpenAI Whisper if opted in.
 //   - See SECURITY.md for the full threat model.
 package main
 
@@ -277,6 +279,10 @@ func run() int {
 	// the terminal QR loop re-requests fresh codes on timeout instead of
 	// killing the process (auth.go). Auth errors no longer take the API down.
 	go func() {
+		// Announce the WhatsApp Web version web.whatsapp.com serves now, before
+		// the first connection: the one compiled into whatsmeow goes stale, and
+		// WhatsApp refuses a stale one outright (405). See waversion.go.
+		bridge.RefreshWAVersion(ctx, "startup")
 		if err := bridge.RunAuth(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("auth: %v — HTTP API stays up; POST /api/auth/reconnect to retry", err)
 		}

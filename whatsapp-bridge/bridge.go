@@ -59,6 +59,10 @@ type Bridge struct {
 	// downloads waiting on them. See media_retry.go.
 	retries mediaRetryWaiters
 
+	// waVersion keeps the WhatsApp Web version the client announces current,
+	// so WhatsApp does not refuse it as outdated (405). See waversion.go.
+	waVersion *waVersionSource
+
 	mu            sync.RWMutex
 	connected     bool
 	authenticated bool
@@ -128,6 +132,7 @@ func NewBridge(ctx context.Context, cfg *Config, db *sql.DB, dbKey string, trans
 		authState:         AuthStateUnauthenticated,
 		walker:            newBackfillWalker(),
 		fatal:             make(chan struct{}),
+		waVersion:         newWAVersionSource(),
 	}
 	client.AddEventHandler(b.handleEvent)
 	return b, nil
@@ -206,6 +211,22 @@ func (b *Bridge) requestFatalShutdown() {
 	b.fatalOnce.Do(func() { close(b.fatal) })
 }
 
+// markDisconnected records that the WhatsApp socket is down.
+//
+// The outage clock starts only on the FIRST report of an outage. whatsmeow
+// emits events.Disconnected repeatedly while it retries, and overwriting the
+// timestamp each time would restart the clock on every failed attempt — the
+// duration would never grow past one retry interval, and a day-long outage
+// would look like a fresh one forever.
+func (b *Bridge) markDisconnected() {
+	b.mu.Lock()
+	b.connected = false
+	if b.disconnectedSince.IsZero() {
+		b.disconnectedSince = time.Now()
+	}
+	b.mu.Unlock()
+}
+
 // IsConnected returns true when the bridge has an active whatsmeow connection
 // and an authenticated device. Used by the send flow to refuse confirmations
 // when the bridge is offline.
@@ -258,18 +279,18 @@ func (b *Bridge) handleEvent(raw interface{}) {
 		b.mu.Unlock()
 		log.Println("whatsmeow: connected")
 	case *events.Disconnected:
-		b.mu.Lock()
-		b.connected = false
-		// Only on the FIRST disconnect of an outage. whatsmeow emits this event
-		// repeatedly while it retries, and overwriting the timestamp each time
-		// would restart the clock on every failed attempt — the duration would
-		// never grow past one retry interval, and a day-long outage would look
-		// like a fresh one forever.
-		if b.disconnectedSince.IsZero() {
-			b.disconnectedSince = time.Now()
-		}
-		b.mu.Unlock()
+		b.markDisconnected()
 		log.Println("whatsmeow: disconnected")
+	case *events.ClientOutdated:
+		// WhatsApp refused the WhatsApp Web version the client announces.
+		// whatsmeow treats the disconnect that follows as expected, so NO
+		// events.Disconnected comes: without marking the outage here, a refusal
+		// on the first connection of a run left `connected` true for good, and
+		// the watchdog never looked at a bridge that was down. whatsmeow does
+		// not retry a 405 either; waversion.go looks for a later version.
+		b.markDisconnected()
+		log.Println("whatsmeow: WhatsApp refused the client as outdated (405); looking for a later WhatsApp Web version")
+		go b.recoverFromClientOutdated(b.rootCtx)
 	case *events.LoggedOut:
 		b.mu.Lock()
 		b.connected = false
