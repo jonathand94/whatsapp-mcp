@@ -39,9 +39,10 @@
 //     - anything else is transient, and only a transient outage is escalated:
 //       after 30 minutes, attempts drop the socket and dial a fresh one rather
 //       than call Reconnect, and after 4 hours, as a last resort, the process
-//       exits so the supervisor starts a fresh one (unless
-//       WHATSAPP_WATCHDOG_RESTART=false, for a bridge nothing would start
-//       again: then attempts go on with a fresh socket). An outage in which
+//       exits so the supervisor starts a fresh one. That takes
+//       WHATSAPP_WATCHDOG_RESTART=true, which the units the autostart
+//       installer writes set, because they start the bridge again; without
+//       it attempts go on with a fresh socket. An outage in which
 //       WhatsApp refused the client at any point is never escalated, even once
 //       a later attempt fails for another reason: no new socket or process
 //       fixes a refusal.
@@ -319,7 +320,8 @@ func (b *Bridge) RunDisconnectionWatchdog(ctx context.Context) {
 }
 
 // restartAllowed reports whether the watchdog may exit the process for its
-// supervisor to restart (WHATSAPP_WATCHDOG_RESTART, on by default).
+// supervisor to restart (WHATSAPP_WATCHDOG_RESTART: off by default, on in the
+// units the autostart installer writes).
 func (b *Bridge) restartAllowed() bool {
 	return b.cfg != nil && b.cfg.WatchdogRestart
 }

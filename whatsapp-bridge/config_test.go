@@ -85,15 +85,15 @@ func TestConfigWatchdogRestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if !cfg.WatchdogRestart {
-		t.Fatal("WatchdogRestart is off by default")
+	if cfg.WatchdogRestart {
+		t.Fatal("WatchdogRestart is on by default; a bridge run by hand would exit and stay down")
 	}
 
-	t.Setenv("WHATSAPP_WATCHDOG_RESTART", "false")
+	t.Setenv("WHATSAPP_WATCHDOG_RESTART", "true")
 	if cfg, err = LoadConfig(); err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	if cfg.WatchdogRestart {
-		t.Fatal("WHATSAPP_WATCHDOG_RESTART=false left the restart on")
+	if !cfg.WatchdogRestart {
+		t.Fatal("WHATSAPP_WATCHDOG_RESTART=true left the restart off")
 	}
 }

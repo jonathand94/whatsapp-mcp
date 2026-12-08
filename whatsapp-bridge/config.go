@@ -59,10 +59,13 @@ type Config struct {
 
 	// WatchdogRestart lets the disconnection watchdog exit the process as its
 	// last resort, after four hours of an outage nothing refused, so that the
-	// supervisor starts a fresh one (watchdog.go). On by default: the units
-	// the autostart installers write all start the bridge again when it exits
-	// with an error. Turn it off for a bridge run by hand, which nothing would
-	// start again; the watchdog then keeps trying with a fresh socket instead.
+	// supervisor starts a fresh one (watchdog.go). Off by default, because an
+	// exit is a recovery only when something starts the bridge again: a bridge
+	// run by hand would stay down for good. The launchd and systemd units that
+	// scripts/install-bridge-autostart.sh writes turn it on, since both start
+	// the bridge again when it exits with an error; any other supervisor that
+	// does (a systemd unit with Restart=on-failure or Restart=always) can too.
+	// While it is off, the watchdog keeps trying with a fresh socket instead.
 	WatchdogRestart bool
 
 	// Voice-note transcript backfill sweeper. Periodically re-enqueues any
@@ -114,7 +117,7 @@ func LoadConfig() (*Config, error) {
 		CaptureCalls:            getenvBool("WHATSAPP_CAPTURE_CALLS", true),
 		CaptureReactions:        getenvBool("WHATSAPP_CAPTURE_REACTIONS", true),
 		AutoDownloadMedia:       getenvBool("WHATSAPP_AUTO_DOWNLOAD_MEDIA", false),
-		WatchdogRestart:         getenvBool("WHATSAPP_WATCHDOG_RESTART", true),
+		WatchdogRestart:         getenvBool("WHATSAPP_WATCHDOG_RESTART", false),
 		BackfillIntervalSeconds: getenvInt("WHATSAPP_BACKFILL_INTERVAL_SECONDS", 900),
 		BackfillWindowDays:      getenvInt("WHATSAPP_BACKFILL_WINDOW_DAYS", 14),
 	}
