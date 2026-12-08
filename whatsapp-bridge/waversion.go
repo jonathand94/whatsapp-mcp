@@ -167,12 +167,13 @@ func (s *waVersionSource) refresh(ctx context.Context, why string) waVersionOutc
 }
 
 // announcingLatest reports whether the client already announces the newest
-// version the last successful read found. After a 405 that means a new number
-// will not help.
+// version the last read found. After a 405 that means a new number will not
+// help. False while the last read failed or is still under way: what an
+// earlier read found may be hours old by then.
 func (s *waVersionSource) announcingLatest() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.lastLatest.IsZero() && !newerWAVersion(s.get(), s.lastLatest)
+	return s.lastOK && !s.lastLatest.IsZero() && !newerWAVersion(s.get(), s.lastLatest)
 }
 
 type waVersionError string

@@ -137,6 +137,30 @@ func TestWAVersionRefreshAdoptsALaterVersion(t *testing.T) {
 	}
 }
 
+// TestWAVersionAnnouncingLatestNeedsTheLastReadToWork: once a later read
+// failed, an older one that worked says nothing about what the page serves
+// now, and blaming whatsmeow for a 405 would send someone to upgrade it for
+// nothing.
+func TestWAVersionAnnouncingLatestNeedsTheLastReadToWork(t *testing.T) {
+	v := store.WAVersionContainer{2, 3000, 1057904940}
+	f := newFakeWAVersion(v, v)
+	if got := f.refresh(context.Background(), "test"); got != waVersionUnchanged {
+		t.Fatalf("refresh = %d, want waVersionUnchanged", got)
+	}
+	if !f.announcingLatest() {
+		t.Fatal("announcingLatest = false right after a read that found the announced version")
+	}
+
+	f.clock = f.clock.Add(2 * time.Hour)
+	f.pageErr = errors.New("dial tcp: lookup web.whatsapp.com: no such host")
+	if got := f.refresh(context.Background(), "test"); got != waVersionFailed {
+		t.Fatalf("refresh = %d, want waVersionFailed", got)
+	}
+	if f.announcingLatest() {
+		t.Fatal("announcingLatest = true from a read two hours old, after the last read failed")
+	}
+}
+
 func TestWAVersionRefreshNeverRollsBack(t *testing.T) {
 	announced := store.WAVersionContainer{2, 3000, 1057904940}
 	f := newFakeWAVersion(announced, store.WAVersionContainer{2, 3000, 1054751086})
