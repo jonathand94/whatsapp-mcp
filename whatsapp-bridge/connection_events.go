@@ -114,13 +114,23 @@ func mergeDrop(prev, next dropReason) dropReason {
 // logging. The outage clock starts only on the FIRST report of an outage:
 // whatsmeow reports a drop repeatedly while it retries, and restarting the
 // clock each time would make a day-long outage look like a fresh one forever.
+//
+// Reasons merge only within one outage. A drop reported while the bridge
+// counts itself connected starts a new outage, whose reason is its own: a
+// refusal that ended seconds earlier with a reconnect must not become the
+// reason for a plain socket close after it, or the watchdog would never
+// escalate the new outage.
 func (b *Bridge) recordDrop(r dropReason) dropReason {
 	if r.At.IsZero() {
 		r.At = time.Now()
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.lastDrop = mergeDrop(b.lastDrop, r)
+	if b.connected {
+		b.lastDrop = r
+	} else {
+		b.lastDrop = mergeDrop(b.lastDrop, r)
+	}
 	if classifyDrop(r.Kind) != dropClassTransient {
 		b.outageRefusal = r.Kind
 	}

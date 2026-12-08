@@ -200,6 +200,25 @@ func TestKeepAliveTimeoutsAreCountedIntoTheDrop(t *testing.T) {
 	}
 }
 
+// TestANewOutageHasItsOwnReason: a refusal, a reconnect and a socket close a
+// few seconds later are two outages. Merging the close into the refusal kept
+// client_outdated as the reason for the second one, which the watchdog never
+// escalates, and showed it in /api/status.
+func TestANewOutageHasItsOwnReason(t *testing.T) {
+	b := eventBridge(t)
+	b.handleEvent(&events.ClientOutdated{})
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Disconnected{})
+
+	last, refusal := b.outage()
+	if last.Kind != dropSocketClosed {
+		t.Fatalf("last drop = %s, want socket_closed: the 405 belonged to the outage before", last)
+	}
+	if refusal != "" || classifyDrop(last.Kind) != dropClassTransient {
+		t.Fatalf("the new outage counts as refused (%q, %s); the watchdog would never escalate it", refusal, last)
+	}
+}
+
 // TestReconnectingKeepsTheReasonAndClearsTheRefusal: the reason answers "why
 // did it drop" and outlives the outage; the refusal belongs to its outage.
 func TestReconnectingKeepsTheReasonAndClearsTheRefusal(t *testing.T) {
