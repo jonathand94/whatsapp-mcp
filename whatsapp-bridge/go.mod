@@ -2,7 +2,7 @@ module github.com/adelaidasofia/whatsapp-mcp/whatsapp-bridge
 
 go 1.26.0
 
-toolchain go1.26.5
+toolchain go1.26.11
 
 // Dependencies are populated by `go mod tidy` on first build.
 // Upgrading any dependency requires a manual diff review per SECURITY.md.
