@@ -54,10 +54,10 @@ func TestAddressBookName(t *testing.T) {
 		full, first, want string
 	}{
 		{"Mi Cielo", "Laura", "Mi Cielo"}, // FullName wins
-		{"", "Mariana", "Mariana"},       // saved with only a first name
-		{"  Mi Cielo  ", "", "Mi Cielo"},   // trimmed
-		{"   ", "Mariana", "Mariana"},    // whitespace-only is not a name
-		{"", "", ""},                     // not in the address book at all
+		{"", "Mariana", "Mariana"},        // saved with only a first name
+		{"  Mi Cielo  ", "", "Mi Cielo"},  // trimmed
+		{"   ", "Mariana", "Mariana"},     // whitespace-only is not a name
+		{"", "", ""},                      // not in the address book at all
 	}
 	for _, tc := range tests {
 		if got := addressBookName(tc.full, tc.first); got != tc.want {
