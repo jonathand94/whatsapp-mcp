@@ -10,7 +10,9 @@
 // Security:
 //   - Binds to 127.0.0.1 only. See config.Validate().
 //   - DB encrypted at rest with SQLCipher. Key from macOS Keychain.
-//   - No outbound network calls except to WhatsApp itself (and optional OpenAI Whisper if opted in).
+//   - No outbound network calls except to WhatsApp itself (its multidevice endpoint, and the
+//     web.whatsapp.com page for the current version number; see waversion.go) and optional
+//     OpenAI Whisper if opted in.
 //   - See SECURITY.md for the full threat model.
 package main
 
@@ -176,12 +178,15 @@ func run() int {
 	log.Printf("transcript backfiller started: interval=%ds window=%dd", cfg.BackfillIntervalSeconds, cfg.BackfillWindowDays)
 
 	// Disconnection watchdog. Reports — and slowly retries — a WhatsApp socket
-	// that has been down long enough to not be ordinary churn. It deliberately
-	// never restarts the process: short disconnects heal themselves in seconds,
-	// and the failure this exists for (a client version WhatsApp refuses) is one
-	// no restart can fix. See watchdog.go.
+	// that has been down long enough to not be ordinary churn, checks that each
+	// attempt worked, and leaves alone what retrying cannot fix or makes worse
+	// (a ban, a session another client took over). Only after four hours of an
+	// outage nothing refused does it ask for a process restart, and never more
+	// often than that: short disconnects heal themselves in seconds. See
+	// watchdog.go.
 	go bridge.RunDisconnectionWatchdog(ctx)
-	log.Printf("disconnection watchdog started: reports after %s, then retries on a widening schedule", watchdogGrace)
+	log.Printf("disconnection watchdog started: reports after %s, then retries on a widening schedule (last-resort restart after %s: %t)",
+		watchdogGrace, watchdogRestartAfter, cfg.WatchdogRestart)
 
 	// JID-alias backfill. Asks whatsmeow's local LID store for the alt form of
 	// every contact and records it in jid_aliases. Also repairs the legacy
@@ -277,6 +282,10 @@ func run() int {
 	// the terminal QR loop re-requests fresh codes on timeout instead of
 	// killing the process (auth.go). Auth errors no longer take the API down.
 	go func() {
+		// Announce the WhatsApp Web version web.whatsapp.com serves now, before
+		// the first connection: the one compiled into whatsmeow goes stale, and
+		// WhatsApp refuses a stale one outright (405). See waversion.go.
+		bridge.RefreshWAVersion(ctx, "startup")
 		if err := bridge.RunAuth(ctx); err != nil && ctx.Err() == nil {
 			log.Printf("auth: %v — HTTP API stays up; POST /api/auth/reconnect to retry", err)
 		}

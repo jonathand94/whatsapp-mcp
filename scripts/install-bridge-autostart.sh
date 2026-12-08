@@ -5,7 +5,10 @@
 # The bridge is a foreground process, so closing the terminal kills it and the
 # MCP tools go dead until someone starts it again by hand. This installs a
 # per-user service that starts it at login and restarts it if it falls over:
-# a launchd LaunchAgent on macOS, a systemd user unit on Linux.
+# a launchd LaunchAgent on macOS, a systemd user unit on Linux. Because both
+# start the bridge again after it exits with an error, both also set
+# WHATSAPP_WATCHDOG_RESTART=true: after four hours of an outage that should
+# have cleared by itself, the bridge may exit for a fresh start.
 #
 #   ./scripts/install-bridge-autostart.sh            # install
 #   ./scripts/install-bridge-autostart.sh --status
@@ -178,6 +181,8 @@ case "$OS" in
     <dict>
         <key>PATH</key>
         <string>$SERVICE_PATH</string>
+        <key>WHATSAPP_WATCHDOG_RESTART</key>
+        <string>true</string>
     </dict>
     <key>RunAtLoad</key>
     <true/>
@@ -219,6 +224,7 @@ Type=simple
 ExecStart=$BRIDGE_BIN
 WorkingDirectory=$(dirname "$BRIDGE_BIN")
 Environment=PATH=$SERVICE_PATH
+Environment=WHATSAPP_WATCHDOG_RESTART=true
 Restart=on-failure
 RestartSec=30
 StandardOutput=append:$LOG_PATH

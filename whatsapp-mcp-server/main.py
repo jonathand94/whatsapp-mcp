@@ -390,6 +390,30 @@ async def _bridge_post(path: str, body: dict[str, Any]) -> Any:
     return r.json()
 
 
+def _healthcheck_summary(status: dict[str, Any]) -> dict[str, Any]:
+    """The short healthcheck answer, built from the bridge's /api/status.
+
+    The full report repeats this and adds counters most callers never read,
+    at the cost of a database walk and thousands of tokens; the 2026-10-21
+    test run asked for exactly this split. The outage fields come along only
+    when the bridge reports them: on 2026-12-07 WhatsApp refused the bridge
+    as outdated for 14 hours, and this answer could only say
+    "connected": false, while the reason sat in a log on the machine.
+    """
+    summary: dict[str, Any] = {
+        "connected": status.get("connected"),
+        "authenticated": status.get("authenticated"),
+        "auth_state": status.get("auth_state"),
+        "device_jid": status.get("device_jid"),
+        "send_budget": status.get("send_budget"),
+    }
+    for key in ("disconnected_seconds", "last_disconnect_reason", "last_disconnect_at"):
+        if status.get(key):
+            summary[key] = status[key]
+    summary["hint"] = "detail=true devuelve el reporte completo (tarda mas)"
+    return summary
+
+
 @mcp.tool()
 async def healthcheck(detail: bool = False) -> dict[str, Any]:
     """Check the Go bridge is running and authenticated.
@@ -407,22 +431,23 @@ async def healthcheck(detail: bool = False) -> dict[str, Any]:
     WhatsApp revoked the session and the bridge is already re-entering
     pairing; "paired" → healthy. Read tools also attach a _bridge_state
     envelope so cached data is distinguishable from live.
+
+    While WhatsApp is disconnected, disconnected_seconds says for how long.
+    last_disconnect_reason and last_disconnect_at (unix seconds) say why and
+    when the connection last dropped, and stay after it is back. The reason
+    starts with its kind: "client_outdated" → WhatsApp refused the client's
+    version, the bridge looks for a later one by itself; "temporary_ban" →
+    the bridge waits until the ban ends; "stream_replaced" → another client
+    took this session, someone has to stop one of them; "connect_failure"
+    or "other" → WhatsApp refused the connection for a reason the bridge
+    cannot read, it keeps retrying; anything else is usually a network
+    failure the bridge retries.
     """
     start = time.time()
     try:
         status = await _bridge_get("/api/status")
         if not detail:
-            # The full report repeats this and adds counters most callers
-            # never read, at the cost of a database walk and thousands of
-            # tokens; the 2026-10-21 test run asked for exactly this split.
-            summary = {
-                "connected": status.get("connected"),
-                "authenticated": status.get("authenticated"),
-                "auth_state": status.get("auth_state"),
-                "device_jid": status.get("device_jid"),
-                "send_budget": status.get("send_budget"),
-                "hint": "detail=true devuelve el reporte completo (tarda mas)",
-            }
+            summary = _healthcheck_summary(status)
             _audit("healthcheck", {}, "ok (summary)", int((time.time() - start) * 1000))
             return summary
         result = await _bridge_get("/healthcheck")

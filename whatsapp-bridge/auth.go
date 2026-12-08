@@ -67,12 +67,17 @@ func (b *Bridge) RunAuth(ctx context.Context) error {
 		if err := b.client.Connect(); err != nil {
 			return fmt.Errorf("reconnect: %w", err)
 		}
+		// Not marked connected here. Connect returns once the handshake is
+		// done, BEFORE WhatsApp accepts or refuses the session: an accepted one
+		// fires events.Connected, which sets the flag, and a refused one (a
+		// 405, a temporary ban) fires no Disconnected at all. Setting it here
+		// raced the refusal and could leave a refused bridge claiming a live
+		// connection that the watchdog would then never look at.
 		b.mu.Lock()
-		b.connected = true
 		b.authenticated = true
 		b.deviceJID = b.client.Store.ID.String()
 		b.mu.Unlock()
-		log.Printf("bridge connected; device=%s", b.DeviceJID())
+		log.Printf("bridge handshake done; device=%s (connected once WhatsApp accepts the session)", b.DeviceJID())
 		return nil
 	}
 	return b.loginLoop(ctx)

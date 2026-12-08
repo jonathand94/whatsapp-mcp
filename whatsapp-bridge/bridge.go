@@ -40,9 +40,10 @@ type Bridge struct {
 	rootCtx context.Context
 
 	// fatal is closed once when the bridge decides it cannot continue in this
-	// process and needs a restart to recover — currently only when WhatsApp has
-	// deleted this device server-side, which permanently poisons the whatsmeow
-	// client (see fatalIfDeviceDeleted in auth.go).
+	// process and needs a restart to recover: when WhatsApp has deleted this
+	// device server-side, which permanently poisons the whatsmeow client (see
+	// fatalIfDeviceDeleted in auth.go), and, as the watchdog's last resort,
+	// after four hours of an outage nothing refused (see watchdog.go).
 	//
 	// A channel rather than os.Exit so main() can unwind properly: os.Exit skips
 	// every deferred db.Close/transcriber.Close/bridge.Disconnect and kills
@@ -59,6 +60,10 @@ type Bridge struct {
 	// downloads waiting on them. See media_retry.go.
 	retries mediaRetryWaiters
 
+	// waVersion keeps the WhatsApp Web version the client announces current,
+	// so WhatsApp does not refuse it as outdated (405). See waversion.go.
+	waVersion *waVersionSource
+
 	mu            sync.RWMutex
 	connected     bool
 	authenticated bool
@@ -69,6 +74,17 @@ type Bridge struct {
 	// outage nobody has noticed, and on 2026-08-24 it was the latter for
 	// 24 hours with nothing able to tell the difference. See watchdog.go.
 	disconnectedSince time.Time
+	// lastDrop is why the connection last went down or was refused, and when.
+	// Kept after a reconnect. See connection_events.go.
+	lastDrop dropReason
+	// outageRefusal is the last refusal (405, ban, replaced or revoked
+	// session) recorded in the current outage, or "" when there was none.
+	// Cleared on reconnect. The watchdog does not escalate an outage that had
+	// one, even after a later attempt fails for another reason.
+	outageRefusal dropKind
+	// keepAliveFailures is how many keepalive pings in a row went unanswered
+	// on the current socket, so a drop that follows can say so.
+	keepAliveFailures int
 	deviceJID         string
 	lastSyncTime      time.Time
 
@@ -128,6 +144,7 @@ func NewBridge(ctx context.Context, cfg *Config, db *sql.DB, dbKey string, trans
 		authState:         AuthStateUnauthenticated,
 		walker:            newBackfillWalker(),
 		fatal:             make(chan struct{}),
+		waVersion:         newWAVersionSource(),
 	}
 	client.AddEventHandler(b.handleEvent)
 	return b, nil
@@ -235,6 +252,8 @@ func (b *Bridge) handleEvent(raw interface{}) {
 		b.mu.Lock()
 		b.connected = true
 		b.disconnectedSince = time.Time{}
+		b.keepAliveFailures = 0 // a new socket; lastDrop stays, it is history
+		b.outageRefusal = ""
 		// Derive authentication from the device identity rather than trusting a
 		// flag someone set once. events.Connected only fires after a successful
 		// handshake, so a client that still has a device identity IS
@@ -257,20 +276,30 @@ func (b *Bridge) handleEvent(raw interface{}) {
 		}
 		b.mu.Unlock()
 		log.Println("whatsmeow: connected")
+	// Everything that ends or refuses a connection records why and marks the
+	// outage itself; see connection_events.go. A refusal (405, ban, replaced
+	// session, unknown failure) is followed by NO events.Disconnected, so
+	// without these cases the bridge kept claiming a live connection.
 	case *events.Disconnected:
-		b.mu.Lock()
-		b.connected = false
-		// Only on the FIRST disconnect of an outage. whatsmeow emits this event
-		// repeatedly while it retries, and overwriting the timestamp each time
-		// would restart the clock on every failed attempt — the duration would
-		// never grow past one retry interval, and a day-long outage would look
-		// like a fresh one forever.
-		if b.disconnectedSince.IsZero() {
-			b.disconnectedSince = time.Now()
-		}
-		b.mu.Unlock()
-		log.Println("whatsmeow: disconnected")
+		b.onDisconnected()
+	case *events.ClientOutdated:
+		// whatsmeow does not retry a 405; waversion.go looks for a later
+		// WhatsApp Web version and reconnects with it.
+		b.onClientOutdated()
+	case *events.TemporaryBan:
+		b.onTemporaryBan(evt)
+	case *events.StreamReplaced:
+		b.onStreamReplaced()
+	case *events.ConnectFailure:
+		b.onConnectFailure(evt)
+	case *events.StreamError:
+		b.onStreamError(evt)
+	case *events.KeepAliveTimeout:
+		b.onKeepAliveTimeout(evt)
+	case *events.KeepAliveRestored:
+		b.onKeepAliveRestored()
 	case *events.LoggedOut:
+		b.recordDrop(dropReason{Kind: dropLoggedOut, Detail: fmt.Sprintf("WhatsApp revoked this session (%v); pairing again is the way back", evt.Reason)})
 		b.mu.Lock()
 		b.connected = false
 		b.authenticated = false
@@ -360,6 +389,11 @@ func (b *Bridge) handleEvent(raw interface{}) {
 		if err := UpsertGroupChat(b.db, &evt.GroupInfo); err != nil {
 			log.Printf("JoinedGroup: %v", err)
 		}
+	// Last on purpose: LoggedOut, ClientOutdated, TemporaryBan, StreamReplaced
+	// and ConnectFailure implement this interface too and are handled above.
+	// This catches the rest (a failed CAT refresh, and whatever whatsmeow adds).
+	case events.PermanentDisconnect:
+		b.onPermanentDisconnect(evt)
 	}
 }
 

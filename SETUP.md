@@ -359,6 +359,13 @@ Neither needs administrator rights or `sudo`; both are per-user. Windows uses a
 Scheduled Task triggered at logon, macOS a launchd LaunchAgent, Linux a systemd
 user unit. Output goes to `bridge.log` next to the store in every case.
 
+On macOS and Linux the service also sets `WHATSAPP_WATCHDOG_RESTART=true`,
+because launchd and systemd start the bridge again after it exits with an
+error: after four hours of an outage that should have cleared by itself, the
+bridge exits once for a fresh start (see "Why is the bridge disconnected?" in
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)). Run the installer again to
+add the setting to a service installed before.
+
 Details worth knowing:
 
 - **Windows.** The task is configured to start and keep running on battery.
