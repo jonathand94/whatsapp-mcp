@@ -63,12 +63,14 @@
 //     outage. The outage clock starts no earlier than the process does, so
 //     four hours is also the least time between two such restarts.
 //
-//   - Attempts stay rate-limited and stretch out over time: roughly ten in the
-//     first half hour, then two an hour indefinitely. An earlier review of the
-//     supervisor flagged that ~109k auth attempts per week from one device
-//     risks an account-level block, which would be far worse than the outage
-//     being fixed. A full reset or a restart takes the place of an attempt; it
-//     never adds one.
+//   - The watchdog's attempts stay rate-limited and stretch out over time: six
+//     in the first half hour, then two an hour indefinitely, about 50 a day.
+//     An earlier review of the supervisor flagged that ~109k auth attempts per
+//     week from one device risks an account-level block, which would be far
+//     worse than the outage being fixed. A full reset takes the place of an
+//     attempt. A restart does not quite: the new process connects as it starts
+//     and begins the schedule again, so a transient outage that lasts all day
+//     comes to about 75 attempts a day with restarts on.
 
 package main
 

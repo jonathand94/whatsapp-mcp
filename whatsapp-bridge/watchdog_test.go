@@ -276,8 +276,9 @@ func simulateOutage(base watchdogInput, length time.Duration) (attempts []watchd
 	return attempts, -1
 }
 
-// TestWatchdogScheduleOverLongOutages: escalating changes what an attempt is,
-// never how often one is made.
+// TestWatchdogScheduleOverLongOutages: a fresh socket changes what an attempt
+// is, never how often one is made. A restart starts the schedule over, and the
+// last case keeps what that adds in bounds.
 func TestWatchdogScheduleOverLongOutages(t *testing.T) {
 	t.Run("transient", func(t *testing.T) {
 		attempts, restartAt := simulateOutage(watchdogInput{reason: dropConnectError}, 12*time.Hour)
@@ -315,6 +316,26 @@ func TestWatchdogScheduleOverLongOutages(t *testing.T) {
 		if attempts, restartAt := simulateOutage(watchdogInput{reason: dropStreamReplaced, refused: true}, 48*time.Hour); len(attempts) > 0 || restartAt >= 0 {
 			t.Fatalf("%d attempts and a restart at %s while another client holds the session", len(attempts), restartAt)
 		}
+	})
+	t.Run("a day of restarts", func(t *testing.T) {
+		// Each process connects as it starts, then runs the schedule from
+		// the beginning until its own restart: the outage clock starts no
+		// earlier than the process.
+		connects, elapsed := 0, time.Duration(0)
+		for elapsed < 24*time.Hour {
+			attempts, restartAt := simulateOutage(watchdogInput{reason: dropConnectError}, 24*time.Hour)
+			if restartAt < 0 {
+				t.Fatal("no restart in a day of a transient outage")
+			}
+			connects += 1 + len(attempts)
+			elapsed += restartAt
+		}
+		perDay := float64(connects) * float64(24*time.Hour) / float64(elapsed)
+		without, _ := simulateOutage(watchdogInput{reason: dropConnectError, refused: true}, 24*time.Hour)
+		if perDay > 80 || perDay > 1.5*float64(len(without)) {
+			t.Fatalf("%.0f connections a day with restarts, %d without; restarts must stay a last resort", perDay, len(without))
+		}
+		t.Logf("%.1f connections a day with restarts, %d without", perDay, len(without))
 	})
 }
 
