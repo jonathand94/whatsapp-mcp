@@ -40,9 +40,10 @@ type Bridge struct {
 	rootCtx context.Context
 
 	// fatal is closed once when the bridge decides it cannot continue in this
-	// process and needs a restart to recover — currently only when WhatsApp has
-	// deleted this device server-side, which permanently poisons the whatsmeow
-	// client (see fatalIfDeviceDeleted in auth.go).
+	// process and needs a restart to recover: when WhatsApp has deleted this
+	// device server-side, which permanently poisons the whatsmeow client (see
+	// fatalIfDeviceDeleted in auth.go), and, as the watchdog's last resort,
+	// after four hours of an outage nothing refused (see watchdog.go).
 	//
 	// A channel rather than os.Exit so main() can unwind properly: os.Exit skips
 	// every deferred db.Close/transcriber.Close/bridge.Disconnect and kills

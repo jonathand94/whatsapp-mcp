@@ -75,3 +75,25 @@ func TestSplitNormalizedCSV(t *testing.T) {
 		t.Errorf("empty input should give nil, got %v", r)
 	}
 }
+
+// The watchdog's last-resort restart is on by default (the autostart units
+// restart the bridge) and can be turned off for a bridge nothing restarts.
+func TestConfigWatchdogRestart(t *testing.T) {
+	t.Setenv("WHATSAPP_WHISPER_BACKEND", "off")
+	t.Setenv("WHATSAPP_WATCHDOG_RESTART", "")
+	cfg, err := LoadConfig()
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if !cfg.WatchdogRestart {
+		t.Fatal("WatchdogRestart is off by default")
+	}
+
+	t.Setenv("WHATSAPP_WATCHDOG_RESTART", "false")
+	if cfg, err = LoadConfig(); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.WatchdogRestart {
+		t.Fatal("WHATSAPP_WATCHDOG_RESTART=false left the restart on")
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -156,5 +157,252 @@ func TestDisconnectClockStartsOncePerOutage(t *testing.T) {
 	markDown()
 	if got := b.DisconnectedFor(); got > time.Minute {
 		t.Fatalf("a new outage should start near zero, got %s", got)
+	}
+}
+
+// TestWatchdogDecides pins the policy, one situation per row.
+func TestWatchdogDecides(t *testing.T) {
+	const never = time.Duration(-1) // no attempt yet in this outage
+	cases := []struct {
+		name string
+		in   watchdogInput
+		want watchdogAction
+	}{
+		{"inside the grace period",
+			watchdogInput{down: time.Minute, sinceNudge: never, reason: dropSocketClosed}, watchdogWait},
+		{"first attempt once the grace period is over",
+			watchdogInput{down: watchdogGrace, sinceNudge: never, reason: dropSocketClosed}, watchdogReconnect},
+		{"too soon after the last attempt",
+			watchdogInput{down: 10 * time.Minute, sinceNudge: 4 * time.Minute, nudges: 1, reason: dropSocketClosed}, watchdogWait},
+		{"the next attempt on schedule",
+			watchdogInput{down: 10 * time.Minute, sinceNudge: 5 * time.Minute, nudges: 1, reason: dropSocketClosed}, watchdogReconnect},
+		{"half an hour of a transient outage: a fresh socket",
+			watchdogInput{down: 31 * time.Minute, sinceNudge: 30 * time.Minute, nudges: 6, reason: dropConnectError}, watchdogFullReset},
+		{"a socket with no session: a fresh socket at once",
+			watchdogInput{down: 3 * time.Minute, sinceNudge: never, reason: dropSocketClosed, stuck: true}, watchdogFullReset},
+		{"four hours of a transient outage: a fresh process",
+			watchdogInput{down: 4 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 12, reason: dropConnectError}, watchdogRestart},
+		{"no reason recorded counts as transient",
+			watchdogInput{down: 5 * time.Hour, sinceNudge: never, reason: ""}, watchdogRestart},
+		{"the schedule holds back a restart too",
+			watchdogInput{down: 5 * time.Hour, sinceNudge: 10 * time.Minute, nudges: 12, reason: dropConnectError}, watchdogWait},
+		{"405: attempts on schedule, never escalated",
+			watchdogInput{down: 10 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 20, reason: dropClientOutdated, refused: true}, watchdogReconnect},
+		{"a 405 earlier in the outage still rules out escalating",
+			watchdogInput{down: 10 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 20, reason: dropConnectError, refused: true}, watchdogReconnect},
+		{"a socket with no session is reset even after a refusal",
+			watchdogInput{down: 3 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 10, reason: dropConnectError, refused: true, stuck: true}, watchdogFullReset},
+		{"session taken over by another client",
+			watchdogInput{down: 10 * time.Hour, sinceNudge: never, reason: dropStreamReplaced, refused: true}, watchdogHold},
+		{"session revoked",
+			watchdogInput{down: 10 * time.Hour, sinceNudge: never, reason: dropLoggedOut, refused: true}, watchdogHold},
+		{"a ban whose end WhatsApp did not say",
+			watchdogInput{down: 30 * time.Hour, sinceNudge: never, reason: dropTemporaryBan, refused: true}, watchdogHold},
+		{"a ban not over yet",
+			watchdogInput{down: time.Hour, sinceNudge: never, reason: dropTemporaryBan, refused: true, banEnds: true, banLeft: time.Minute}, watchdogHold},
+		{"a ban that is over",
+			watchdogInput{down: 3 * time.Hour, sinceNudge: never, reason: dropTemporaryBan, refused: true, banEnds: true, banLeft: -time.Second}, watchdogReconnect},
+		{"long after a ban: still never escalated",
+			watchdogInput{down: 30 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 20, reason: dropTemporaryBan, refused: true, banEnds: true, banLeft: -20 * time.Hour}, watchdogReconnect},
+	}
+	for _, c := range cases {
+		if got := decideWatchdog(c.in); got != c.want {
+			t.Errorf("%s: decideWatchdog = %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// TestWatchdogRestartsOnlyAfterHoursOfATransientOutage pins the last resort
+// against every combination: never before four hours, never for a refusal.
+// The outage clock starts no earlier than the process, so this also keeps two
+// restarts at least four hours apart.
+func TestWatchdogRestartsOnlyAfterHoursOfATransientOutage(t *testing.T) {
+	if watchdogRestartAfter < 4*time.Hour {
+		t.Fatalf("restart after %s: a restart has to stay a last resort, hours apart", watchdogRestartAfter)
+	}
+	reasons := []dropKind{"", dropSocketClosed, dropConnectError, dropConnectFailure, dropStreamError, dropSessionLost,
+		dropOther, dropClientOutdated, dropTemporaryBan, dropStreamReplaced, dropLoggedOut}
+	for _, reason := range reasons {
+		for _, refused := range []bool{false, true} {
+			for _, stuck := range []bool{false, true} {
+				for down := time.Duration(0); down <= 48*time.Hour; down += 5 * time.Minute {
+					in := watchdogInput{down: down, sinceNudge: -1, reason: reason, refused: refused, stuck: stuck,
+						banEnds: true, banLeft: -time.Hour}
+					if decideWatchdog(in) != watchdogRestart {
+						continue
+					}
+					if down < watchdogRestartAfter {
+						t.Fatalf("restart after only %s (%+v)", down, in)
+					}
+					if refused || classifyDrop(reason) != dropClassTransient {
+						t.Fatalf("restart during an outage WhatsApp refused (%+v)", in)
+					}
+				}
+			}
+		}
+	}
+}
+
+// simulateOutage runs the policy over an outage at the watchdog's tick, as the
+// loop does, and returns each attempt it made and when it asked for a restart
+// (-1 if it did not).
+func simulateOutage(base watchdogInput, length time.Duration) (attempts []watchdogAction, restartAt time.Duration) {
+	last := time.Duration(-1)
+	for down := time.Duration(0); down <= length; down += watchdogTick {
+		in := base
+		in.down, in.nudges, in.sinceNudge = down, len(attempts), -1
+		if last >= 0 {
+			in.sinceNudge = down - last
+		}
+		switch a := decideWatchdog(in); a {
+		case watchdogWait, watchdogHold:
+		case watchdogRestart:
+			return attempts, down
+		default:
+			attempts = append(attempts, a)
+			last = down
+		}
+	}
+	return attempts, -1
+}
+
+// TestWatchdogScheduleOverLongOutages: escalating changes what an attempt is,
+// never how often one is made.
+func TestWatchdogScheduleOverLongOutages(t *testing.T) {
+	t.Run("transient", func(t *testing.T) {
+		attempts, restartAt := simulateOutage(watchdogInput{reason: dropConnectError}, 12*time.Hour)
+		if restartAt < watchdogRestartAfter || restartAt > watchdogRestartAfter+nextNudgeDelay(99) {
+			t.Fatalf("restart at %s, want at the first scheduled attempt after %s", restartAt, watchdogRestartAfter)
+		}
+		if len(attempts) > 14 {
+			t.Fatalf("%d attempts before the restart; the schedule must not tighten", len(attempts))
+		}
+		for i, a := range attempts {
+			want := watchdogReconnect
+			if i >= 6 { // past the first half hour
+				want = watchdogFullReset
+			}
+			if a != want {
+				t.Fatalf("attempt %d was a %s, want a %s", i+1, a, want)
+			}
+		}
+	})
+	t.Run("client outdated", func(t *testing.T) {
+		attempts, restartAt := simulateOutage(watchdogInput{reason: dropClientOutdated, refused: true}, 48*time.Hour)
+		if restartAt >= 0 {
+			t.Fatalf("restarted at %s for a 405", restartAt)
+		}
+		if len(attempts) > 6+2*48 {
+			t.Fatalf("%d attempts in two days of a 405", len(attempts))
+		}
+		for i, a := range attempts {
+			if a != watchdogReconnect {
+				t.Fatalf("attempt %d was a %s during a 405", i+1, a)
+			}
+		}
+	})
+	t.Run("session replaced", func(t *testing.T) {
+		if attempts, restartAt := simulateOutage(watchdogInput{reason: dropStreamReplaced, refused: true}, 48*time.Hour); len(attempts) > 0 || restartAt >= 0 {
+			t.Fatalf("%d attempts and a restart at %s while another client holds the session", len(attempts), restartAt)
+		}
+	})
+}
+
+func TestWaitConnected(t *testing.T) {
+	t.Run("sees the connection come up", func(t *testing.T) {
+		b := &Bridge{}
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			b.mu.Lock()
+			b.connected, b.authenticated = true, true
+			b.mu.Unlock()
+		}()
+		start := time.Now()
+		if !b.waitConnected(context.Background(), 10*time.Second) {
+			t.Fatal("missed the connection")
+		}
+		if waited := time.Since(start); waited > 3*time.Second {
+			t.Fatalf("waited %s after the connection came up", waited)
+		}
+	})
+	t.Run("gives up at the deadline", func(t *testing.T) {
+		if (&Bridge{}).waitConnected(context.Background(), 1200*time.Millisecond) {
+			t.Fatal("reported a connection that never came")
+		}
+	})
+	t.Run("stops on shutdown", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		start := time.Now()
+		if (&Bridge{}).waitConnected(ctx, time.Hour) {
+			t.Fatal("reported a connection that never came")
+		}
+		if waited := time.Since(start); waited > time.Second {
+			t.Fatalf("kept waiting %s after shutdown", waited)
+		}
+	})
+}
+
+// TestAFlagWithoutASessionBecomesAnOutage: a keepalive-forced or a 515
+// reconnect closes the socket with no event at all. If the reconnect after it
+// keeps failing, the flag would claim a live connection forever.
+func TestAFlagWithoutASessionBecomesAnOutage(t *testing.T) {
+	b := eventBridge(t) // connected flag; the offline client has no socket
+
+	since := b.checkFlagAgainstSession(time.Time{})
+	if since.IsZero() {
+		t.Fatal("the mismatch went unnoticed")
+	}
+	if !b.IsConnected() {
+		t.Fatal("marked down at once; a reconnect whatsmeow is making by itself deserves the grace period")
+	}
+
+	first := time.Now().Add(-watchdogGrace - time.Second)
+	if got := b.checkFlagAgainstSession(first); !got.IsZero() {
+		t.Fatalf("still tracking the mismatch from %s after marking the outage", got)
+	}
+	if b.IsConnected() {
+		t.Fatal("still connected after two minutes without a session")
+	}
+	if got := b.LastDrop(); got.Kind != dropSessionLost || !got.At.Equal(first) {
+		t.Fatalf("last drop = %+v, want session_lost dated when the mismatch was first seen", got)
+	}
+	if b.DisconnectedFor() < watchdogGrace {
+		t.Fatal("the outage clock started late, so the watchdog would wait another grace period")
+	}
+
+	// A bridge that already knows it is down is the loop's business.
+	b = eventBridge(t)
+	b.connected = false
+	if got := b.checkFlagAgainstSession(first); !got.IsZero() || b.LastDrop().Kind != "" {
+		t.Fatalf("flagged a bridge that knows it is down: %s", b.LastDrop())
+	}
+
+	// Without a client there is nothing to compare.
+	b = &Bridge{connected: true, authenticated: true}
+	if got := b.checkFlagAgainstSession(first); !got.IsZero() || b.LastDrop().Kind != "" {
+		t.Fatalf("flagged a bridge with no client: %s", b.LastDrop())
+	}
+}
+
+func TestResetConnectionNeedsADevice(t *testing.T) {
+	b := eventBridge(t)
+	b.client.Store.ID = nil
+	if err := b.resetConnection(); err == nil {
+		t.Fatal("reset a client with no device; pairing, not reconnecting, is the way back")
+	}
+}
+
+// TestRestartAllowed: exiting is only a recovery when something starts the
+// bridge again, which is what WHATSAPP_WATCHDOG_RESTART says.
+func TestRestartAllowed(t *testing.T) {
+	if (&Bridge{}).restartAllowed() {
+		t.Fatal("a bridge with no configuration may restart")
+	}
+	if (&Bridge{cfg: &Config{WatchdogRestart: false}}).restartAllowed() {
+		t.Fatal("WHATSAPP_WATCHDOG_RESTART=false still allows a restart")
+	}
+	if !(&Bridge{cfg: &Config{WatchdogRestart: true}}).restartAllowed() {
+		t.Fatal("the restart is not allowed with WHATSAPP_WATCHDOG_RESTART on")
 	}
 }

@@ -18,6 +18,20 @@ Known operational pain points and how to recover. Each entry: symptom → cause 
 - The QR refreshes in place every ~20 s and the bridge auto-requests a fresh batch when one expires — always scan the code currently on screen. (`pair: timeout` no longer kills the process.)
 - **Windows: QR renders as garbage characters.** Legacy consoles mis-render the compact half-block glyphs under OEM codepages; the bridge already falls back to ANSI block rendering outside Windows Terminal. If it still looks wrong, use [Windows Terminal](https://aka.ms/terminal) — or skip the QR entirely: `.\bin\whatsapp-bridge.exe --pair-phone +15551234567` prints a typed code (phone side: WhatsApp › Linked Devices › Link a Device › "Link with phone number instead").
 
+## Why is the bridge disconnected? (`last_disconnect_reason`)
+
+`/api/status`, `/healthcheck` and the `healthcheck` tool say why the WhatsApp connection last dropped (`last_disconnect_reason`) and when (`last_disconnect_at`, unix seconds), and keep saying it after the connection is back. The log has the same line, `whatsmeow: disconnected — <reason>`. The reason starts with its kind, and the watchdog (`WATCHDOG:` lines) acts on it:
+
+| Kind | What happened | What the bridge does | What to do |
+|---|---|---|---|
+| `socket_closed`, `connect_error`, `stream_error`, `connect_failure`, `session_lost`, `other` | The network, or WhatsApp ending the connection for a reason that should pass. | Retries every 5 minutes, then every 30. After 30 minutes each attempt opens a fresh socket; after 4 hours the bridge exits once for its supervisor to start a fresh one (at most every 4 hours; `WHATSAPP_WATCHDOG_RESTART=false` turns that off). | Usually nothing. If it lasts, check the machine's network. |
+| `client_outdated` | WhatsApp refused the client's version (405). | Looks for a later version and retries on the same schedule. Never restarts. | See the next section. |
+| `temporary_ban` | WhatsApp suspended the account for a while. | No attempt until the ban is over (plus 5 minutes), and none at all when WhatsApp gave no end. | Wait it out. Retrying during a ban can extend it. |
+| `stream_replaced` | Another client opened this same session. | Nothing: two clients taking a session from each other is what gets it closed. | Stop the other one (see "StreamReplaced" below), then restart the bridge. |
+| `logged_out` | WhatsApp revoked the session. | Re-enters pairing. | Pair again. |
+
+An attempt that brought no connection says so within a minute: `WATCHDOG: attempt N brought no connection within 1m0s; last reason: …`.
+
 ## `Client outdated (405)`: the bridge stays disconnected
 
 **Symptom.** The log repeats `Client outdated (405) connect failure (client version: 2.3000.…)`, `/api/status` says `connected: false` with `auth_state: "paired"`, and the watchdog's reconnect attempts change nothing.
