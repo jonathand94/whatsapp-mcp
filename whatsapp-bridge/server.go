@@ -202,6 +202,21 @@ type healthcheckResponse struct {
 	// independently and merging them would hide both.
 	UndecryptableTotal  int            `json:"undecryptable_total"`
 	UndecryptableByMode map[string]int `json:"undecryptable_by_mode"`
+	// Why the WhatsApp connection last went down, and when; the same values
+	// as /api/status, where they are explained.
+	LastDisconnectReason string `json:"last_disconnect_reason,omitempty"`
+	LastDisconnectAt     int64  `json:"last_disconnect_at,omitempty"`
+}
+
+// lastDisconnect is the last recorded reason for an outage as /api/status and
+// /healthcheck report it: the reason in words and when it happened, in unix
+// seconds. Both are empty when the bridge has recorded none.
+func (s *Server) lastDisconnect() (reason string, at int64) {
+	drop := s.bridge.LastDrop()
+	if drop.Kind == "" {
+		return "", 0
+	}
+	return drop.String(), drop.At.Unix()
 }
 
 // decodeStats is what the bridge could not read or could not decrypt. Returned
@@ -320,7 +335,7 @@ func (s *Server) handleHealthcheck(w http.ResponseWriter, r *http.Request) {
 
 	st := s.undecodedStats(r.Context())
 
-	writeJSON(w, http.StatusOK, healthcheckResponse{
+	resp := healthcheckResponse{
 		Status:              "ok",
 		JournalMode:         JournalMode(s.db),
 		Version:             bridgeVersion,
@@ -334,7 +349,9 @@ func (s *Server) handleHealthcheck(w http.ResponseWriter, r *http.Request) {
 		LegacyEmptySystem:   st.LegacyEmptySystem,
 		UndecryptableTotal:  st.UndecryptableTotal,
 		UndecryptableByMode: st.UndecryptableByMode,
-	})
+	}
+	resp.LastDisconnectReason, resp.LastDisconnectAt = s.lastDisconnect()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // handleBackfillTranscripts fires one immediate sweep. Returns the count
@@ -386,6 +403,16 @@ type statusResponse struct {
 	// being able to say it had been that way for a day. The duration is what
 	// makes the state actionable. See watchdog.go.
 	DisconnectedSeconds int64 `json:"disconnected_seconds,omitempty"`
+	// LastDisconnectReason and LastDisconnectAt (unix seconds) say why the
+	// connection last went down and when, and stay after it comes back. On
+	// 2026-12-07 WhatsApp refused the bridge as outdated for 14 hours, and
+	// this endpoint could only say `connected: false`: the reason was in the
+	// journal of the machine and nowhere else. The reason starts with its
+	// kind (client_outdated, temporary_ban, stream_replaced, logged_out,
+	// socket_closed, connect_failure, stream_error, connect_error,
+	// session_lost, other), then a sentence. See connection_events.go.
+	LastDisconnectReason string `json:"last_disconnect_reason,omitempty"`
+	LastDisconnectAt     int64  `json:"last_disconnect_at,omitempty"`
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -411,6 +438,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if down := s.bridge.DisconnectedFor(); down > 0 {
 		resp.DisconnectedSeconds = int64(down.Seconds())
 	}
+	resp.LastDisconnectReason, resp.LastDisconnectAt = s.lastDisconnect()
 	writeJSON(w, http.StatusOK, resp)
 }
 
