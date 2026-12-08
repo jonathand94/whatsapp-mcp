@@ -43,8 +43,9 @@
 //       WhatsApp refused the client at any point is never escalated, even once
 //       a later attempt fails for another reason: no new socket or process
 //       fixes a refusal.
-//     Whatever the reason, while whatsmeow holds a socket with no logged-in
-//     session an attempt is a full reset, because Reconnect does nothing then.
+//     Whatever the reason, while whatsmeow holds an open socket that the
+//     bridge does not count as connected, an attempt is a full reset, because
+//     Reconnect does nothing with an open socket.
 //
 //  3. Checks the flag it reads. A bridge that counts itself connected while
 //     whatsmeow has no live session — a keepalive-forced or a 515 "restart
@@ -166,7 +167,7 @@ type watchdogInput struct {
 	refused    bool          // WhatsApp refused the client at some point in this outage
 	banEnds    bool          // a temporary ban whose end WhatsApp announced
 	banLeft    time.Duration // until that end plus watchdogBanMargin; <= 0 once past
-	stuck      bool          // whatsmeow holds a socket with no logged-in session: Reconnect is a no-op
+	stuck      bool          // whatsmeow holds an open socket while the bridge counts itself down: Reconnect is a no-op
 }
 
 // decideWatchdog is the watchdog's whole policy: what to do about an outage,
@@ -252,7 +253,7 @@ func (b *Bridge) RunDisconnectionWatchdog(ctx context.Context) {
 			nudges:     nudges,
 			reason:     drop.Kind,
 			refused:    refusal != "",
-			stuck:      b.socketWithoutSession(),
+			stuck:      b.socketOpen(),
 		}
 		if !lastNudge.IsZero() {
 			in.sinceNudge = time.Since(lastNudge)
@@ -298,7 +299,7 @@ func (b *Bridge) RunDisconnectionWatchdog(ctx context.Context) {
 			// first, and it takes the paired branch for a device that still exists.
 			_, err = b.Reconnect(ctx)
 		}
-		if err != nil {
+		if attemptFailed(err) {
 			b.recordDrop(dropReason{Kind: dropConnectError, Detail: err.Error()})
 			log.Printf("WATCHDOG: reconnect attempt %d failed: %v", nudges, err)
 			continue
@@ -340,17 +341,32 @@ func (b *Bridge) waitConnected(ctx context.Context, d time.Duration) bool {
 	return true
 }
 
-// resetConnection drops whatever socket whatsmeow holds and dials a fresh one.
-// Reconnect cannot do that: it dials only when whatsmeow reports no socket, so
-// a socket left open without a logged-in session stays that way for good.
+// attemptFailed reports whether a reconnect attempt failed. A socket another
+// path opened in the meantime (whatsmeow's own loop, the 405 recovery, POST
+// /api/auth/reconnect) is not a failure: there was nothing left to do.
+func attemptFailed(err error) bool {
+	return err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected)
+}
+
+// resetConnection closes the socket whatsmeow holds, if any, and dials a fresh
+// one. Reconnect cannot do the first part: it dials only when whatsmeow
+// reports no socket, so a socket left open after WhatsApp ended the session
+// stays that way for good.
+//
+// The socket is closed only when there is one. Disconnect marks the
+// disconnect as expected, which also ends the reconnect loop whatsmeow runs by
+// itself after a remote close, and a Connect that fails while the network is
+// still down starts no new loop. Without a socket, Connect dials anyway.
 func (b *Bridge) resetConnection() error {
 	if b.client.Store.ID == nil {
 		return errors.New("no device identity: pairing, not reconnecting, is the way back")
 	}
-	b.client.Disconnect()
+	if b.client.IsConnected() {
+		b.client.Disconnect()
+	}
 	// whatsmeow's own reconnect loop may dial between the two calls; a socket
 	// it opened is as fresh as one dialed here.
-	if err := b.client.Connect(); err != nil && !errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+	if err := b.client.Connect(); attemptFailed(err) {
 		return fmt.Errorf("connect after a full reset: %w", err)
 	}
 	b.setAuthState(AuthStatePaired)
@@ -358,15 +374,20 @@ func (b *Bridge) resetConnection() error {
 }
 
 // sessionLive reports whether whatsmeow has an open socket with a logged-in
-// session. Unknown (true) without a client, as in tests.
+// session. Unknown (true) without a client, as in tests. whatsmeow clears
+// IsLoggedIn only on a stream error, so this mostly checks for the socket.
 func (b *Bridge) sessionLive() bool {
 	return b.client == nil || (b.client.IsConnected() && b.client.IsLoggedIn())
 }
 
-// socketWithoutSession reports whether whatsmeow holds an open socket whose
-// session is not logged in — the state Reconnect cannot get out of.
-func (b *Bridge) socketWithoutSession() bool {
-	return b.client != nil && b.client.IsConnected() && !b.client.IsLoggedIn()
+// socketOpen reports whether whatsmeow holds an open socket. The watchdog asks
+// only while the bridge counts itself down, and then an open socket is one
+// Reconnect will not touch: a session WhatsApp ended without closing it, or a
+// handshake that has not finished. IsLoggedIn cannot tell these apart from a
+// live session, because whatsmeow sets it false only on a stream error and
+// leaves it true after every other disconnect.
+func (b *Bridge) socketOpen() bool {
+	return b.client != nil && b.client.IsConnected()
 }
 
 // checkFlagAgainstSession marks the bridge down once it has counted itself

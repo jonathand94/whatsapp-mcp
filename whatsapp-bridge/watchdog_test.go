@@ -2,8 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"net"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.mau.fi/whatsmeow"
 )
 
 // TestNextNudgeDelayEscalates pins the retry schedule. The risk being bounded
@@ -178,7 +184,7 @@ func TestWatchdogDecides(t *testing.T) {
 			watchdogInput{down: 10 * time.Minute, sinceNudge: 5 * time.Minute, nudges: 1, reason: dropSocketClosed}, watchdogReconnect},
 		{"half an hour of a transient outage: a fresh socket",
 			watchdogInput{down: 31 * time.Minute, sinceNudge: 30 * time.Minute, nudges: 6, reason: dropConnectError}, watchdogFullReset},
-		{"a socket with no session: a fresh socket at once",
+		{"an open socket while down: a fresh socket at once",
 			watchdogInput{down: 3 * time.Minute, sinceNudge: never, reason: dropSocketClosed, stuck: true}, watchdogFullReset},
 		{"four hours of a transient outage: a fresh process",
 			watchdogInput{down: 4 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 12, reason: dropConnectError}, watchdogRestart},
@@ -190,7 +196,7 @@ func TestWatchdogDecides(t *testing.T) {
 			watchdogInput{down: 10 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 20, reason: dropClientOutdated, refused: true}, watchdogReconnect},
 		{"a 405 earlier in the outage still rules out escalating",
 			watchdogInput{down: 10 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 20, reason: dropConnectError, refused: true}, watchdogReconnect},
-		{"a socket with no session is reset even after a refusal",
+		{"an open socket is reset even after a refusal",
 			watchdogInput{down: 3 * time.Hour, sinceNudge: 30 * time.Minute, nudges: 10, reason: dropConnectError, refused: true, stuck: true}, watchdogFullReset},
 		{"session taken over by another client",
 			watchdogInput{down: 10 * time.Hour, sinceNudge: never, reason: dropStreamReplaced, refused: true}, watchdogHold},
@@ -405,4 +411,80 @@ func TestRestartAllowed(t *testing.T) {
 	if !(&Bridge{cfg: &Config{WatchdogRestart: true}}).restartAllowed() {
 		t.Fatal("the restart is not allowed with WHATSAPP_WATCHDOG_RESTART on")
 	}
+}
+
+func TestAttemptFailed(t *testing.T) {
+	if attemptFailed(nil) {
+		t.Fatal("no error counted as a failure")
+	}
+	if attemptFailed(fmt.Errorf("reconnect: %w", whatsmeow.ErrAlreadyConnected)) {
+		t.Fatal("a socket another path opened counted as a failure, so the watchdog would mark a live connection down")
+	}
+	if !attemptFailed(errors.New("dial tcp: connect: network is unreachable")) {
+		t.Fatal("a failed dial did not count as a failure")
+	}
+}
+
+// refuseEveryDial points the client at a local listener that accepts every
+// connection and closes it at once, so each dial fails as in a network outage,
+// without reaching WhatsApp.
+func refuseEveryDial(t *testing.T, b *Bridge) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	// MessengerConfig is the only per-client way to change where whatsmeow
+	// dials; the URL is all of it that matters before the dial fails.
+	b.client.MessengerConfig = &whatsmeow.MessengerConfig{
+		WebsocketURL: "ws://" + ln.Addr().String() + "/ws/chat",
+		BaseURL:      "http://" + ln.Addr().String(),
+	}
+}
+
+// TestResetKeepsWhatsmeowsReconnectLoop: after a remote close whatsmeow keeps
+// reconnecting by itself, every few seconds at first. A reset that called
+// Disconnect with no socket open ended that loop, and its own Connect, failing
+// while the network was still down, started none: the watchdog's 30-minute
+// schedule became the only retry left.
+func TestResetKeepsWhatsmeowsReconnectLoop(t *testing.T) {
+	b := eventBridge(t)
+	refuseEveryDial(t, b)
+	var loopFailures atomic.Int32
+	b.client.AutoReconnectHook = func(error) bool { loopFailures.Add(1); return true }
+	t.Cleanup(b.client.Disconnect) // ends the loop when the test does
+
+	// Start whatsmeow's loop the way a remote close does.
+	b.client.InitialAutoReconnect = true
+	if err := b.client.Connect(); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	waitFor := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatal(what)
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	waitFor("whatsmeow's loop never retried", func() bool { return loopFailures.Load() >= 2 })
+	b.client.InitialAutoReconnect = false // the bridge's own setting
+
+	if err := b.resetConnection(); err == nil {
+		t.Fatal("a reset with every dial refused reported success")
+	}
+	before := loopFailures.Load()
+	waitFor("whatsmeow's reconnect loop stopped after the reset", func() bool { return loopFailures.Load() > before })
 }
