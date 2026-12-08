@@ -438,8 +438,10 @@ async def healthcheck(detail: bool = False) -> dict[str, Any]:
     starts with its kind: "client_outdated" → WhatsApp refused the client's
     version, the bridge looks for a later one by itself; "temporary_ban" →
     the bridge waits until the ban ends; "stream_replaced" → another client
-    took this session, someone has to stop one of them; anything else is
-    usually a network failure the bridge retries.
+    took this session, someone has to stop one of them; "connect_failure"
+    or "other" → WhatsApp refused the connection for a reason the bridge
+    cannot read, it keeps retrying; anything else is usually a network
+    failure the bridge retries.
     """
     start = time.time()
     try:

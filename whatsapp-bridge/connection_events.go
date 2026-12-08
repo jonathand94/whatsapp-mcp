@@ -49,15 +49,19 @@ type dropClass int
 
 const (
 	dropClassTransient dropClass = iota // retried; escalated to a full reset and, last, a restart
-	dropClassOutdated                   // 405: retried on schedule, never escalated
+	dropClassRefused                    // retried on schedule, never escalated
 	dropClassBanned                     // nothing until the ban ends; never escalated
 	dropClassStop                       // never retried automatically
 )
 
 func classifyDrop(k dropKind) dropClass {
 	switch k {
-	case dropClientOutdated:
-		return dropClassOutdated
+	case dropClientOutdated, dropConnectFailure, dropOther:
+		// A 405 can clear with a later WhatsApp Web version (waversion.go).
+		// whatsmeow reports a connect failure only for a reason it does not
+		// know, and any other permanent disconnect is one it does not retry by
+		// design: WhatsApp said no, for a reason the bridge cannot act on.
+		return dropClassRefused
 	case dropTemporaryBan:
 		return dropClassBanned
 	case dropStreamReplaced, dropLoggedOut:

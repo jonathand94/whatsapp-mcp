@@ -88,11 +88,11 @@ func TestClassifyDrop(t *testing.T) {
 		"":                 dropClassTransient, // never connected yet: exactly what retrying is for
 		dropSocketClosed:   dropClassTransient,
 		dropConnectError:   dropClassTransient,
-		dropConnectFailure: dropClassTransient,
+		dropConnectFailure: dropClassRefused,
 		dropStreamError:    dropClassTransient,
 		dropSessionLost:    dropClassTransient,
-		dropOther:          dropClassTransient,
-		dropClientOutdated: dropClassOutdated,
+		dropOther:          dropClassRefused,
+		dropClientOutdated: dropClassRefused,
 		dropTemporaryBan:   dropClassBanned,
 		dropStreamReplaced: dropClassStop,
 		dropLoggedOut:      dropClassStop,
@@ -222,21 +222,31 @@ func TestReconnectingKeepsTheReasonAndClearsTheRefusal(t *testing.T) {
 	}
 }
 
-// TestARefusalOutlivesLaterFailuresInTheSameOutage: an attempt during a 405
-// outage can fail for an unrelated reason (the network, at night). The status
-// reports that latest failure, and the watchdog still knows WhatsApp refused
-// the client, so it does not escalate to a process restart.
+// TestARefusalOutlivesLaterFailuresInTheSameOutage: an attempt during an
+// outage WhatsApp refused can fail for an unrelated reason (the network, at
+// night). The status reports that latest failure, and the watchdog still knows
+// WhatsApp refused the client, so it does not escalate to a process restart.
 func TestARefusalOutlivesLaterFailuresInTheSameOutage(t *testing.T) {
-	b := eventBridge(t)
-	b.handleEvent(&events.ClientOutdated{})
-	b.recordDrop(dropReason{Kind: dropConnectError, Detail: "dial tcp: lookup example.invalid: no such host"})
-
-	last, refusal := b.outage()
-	if last.Kind != dropConnectError {
-		t.Fatalf("last drop = %s, want the latest failure", last)
+	refusals := []struct {
+		kind dropKind
+		evt  any
+	}{
+		{dropClientOutdated, &events.ClientOutdated{}},
+		{dropConnectFailure, &events.ConnectFailure{Reason: events.ConnectFailureBadUserAgent}},
+		{dropOther, &events.CATRefreshError{Error: errors.New("example")}},
 	}
-	if refusal != dropClientOutdated {
-		t.Fatalf("refusal = %q, want client_outdated", refusal)
+	for _, r := range refusals {
+		b := eventBridge(t)
+		b.handleEvent(r.evt)
+		b.recordDrop(dropReason{Kind: dropConnectError, Detail: "dial tcp: lookup example.invalid: no such host"})
+
+		last, refusal := b.outage()
+		if last.Kind != dropConnectError {
+			t.Fatalf("%s: last drop = %s, want the latest failure", r.kind, last)
+		}
+		if refusal != r.kind {
+			t.Fatalf("refusal = %q, want %s", refusal, r.kind)
+		}
 	}
 }
 

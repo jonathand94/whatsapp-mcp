@@ -32,8 +32,10 @@
 //       costs accounts, and pairing again is a person's job.
 //     - a temporary ban: no attempt until it ends, or at all when WhatsApp did
 //       not say when. Retrying during a ban can extend it.
-//     - outdated (405): attempts on the usual schedule, since each one can pick
-//       up a later WhatsApp Web version (waversion.go).
+//     - any other refusal (a 405, a connect failure for a reason whatsmeow
+//       does not know, any other permanent disconnect): attempts on the usual
+//       schedule. After a 405 each one can pick up a later WhatsApp Web
+//       version (waversion.go).
 //     - anything else is transient, and only a transient outage is escalated:
 //       after 30 minutes, attempts drop the socket and dial a fresh one rather
 //       than call Reconnect, and after 4 hours, as a last resort, the process

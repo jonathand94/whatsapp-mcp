@@ -24,8 +24,9 @@ Known operational pain points and how to recover. Each entry: symptom → cause 
 
 | Kind | What happened | What the bridge does | What to do |
 |---|---|---|---|
-| `socket_closed`, `connect_error`, `stream_error`, `connect_failure`, `session_lost`, `other` | The network, or WhatsApp ending the connection for a reason that should pass. | Retries every 5 minutes, then every 30. After 30 minutes each attempt opens a fresh socket; after 4 hours the bridge exits once for its supervisor to start a fresh one (at most every 4 hours; `WHATSAPP_WATCHDOG_RESTART=false` turns that off). | Usually nothing. If it lasts, check the machine's network. |
-| `client_outdated` | WhatsApp refused the client's version (405). | Looks for a later version and retries on the same schedule. Never restarts. | See the next section. |
+| `socket_closed`, `connect_error`, `stream_error`, `session_lost` | The network, or WhatsApp ending the connection for a reason that should pass. | Retries every 5 minutes, then every 30. After 30 minutes each attempt opens a fresh socket; after 4 hours the bridge exits once for its supervisor to start a fresh one (at most every 4 hours; `WHATSAPP_WATCHDOG_RESTART=false` turns that off). | Usually nothing. If it lasts, check the machine's network. |
+| `client_outdated` | WhatsApp refused the client's version (405). | Looks for a later version and retries on the same schedule. Never opens a fresh socket for it or restarts. | See the next section. |
+| `connect_failure`, `other` | WhatsApp refused the connection for a reason whatsmeow does not know, or ended it in a way whatsmeow does not retry. | Retries on the same schedule. Never opens a fresh socket for it or restarts: neither changes WhatsApp's answer. | Read the reason's detail in the log. If it lasts, upgrade whatsmeow. |
 | `temporary_ban` | WhatsApp suspended the account for a while. | No attempt until the ban is over (plus 5 minutes), and none at all when WhatsApp gave no end. | Wait it out. Retrying during a ban can extend it. |
 | `stream_replaced` | Another client opened this same session. | Nothing: two clients taking a session from each other is what gets it closed. | Stop the other one (see "StreamReplaced" below), then restart the bridge. |
 | `logged_out` | WhatsApp revoked the session. | Re-enters pairing. | Pair again. |
