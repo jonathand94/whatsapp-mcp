@@ -37,7 +37,7 @@ An attempt that brought no connection says so within a minute: `WATCHDOG: attemp
 
 **Symptom.** The log repeats `Client outdated (405) connect failure (client version: 2.3000.…)`, `/api/status` says `connected: false` with `auth_state: "paired"`, and the watchdog's reconnect attempts change nothing.
 
-**Cause.** WhatsApp refuses the WhatsApp Web version the client announces. That version is compiled into the pinned whatsmeow, and WhatsApp retires old ones after a few months. Restarting does not help (it announces the same number), and the session is fine: re-pairing is never the fix.
+**Cause.** WhatsApp refuses the WhatsApp Web version the client announces. That version is compiled into the pinned whatsmeow, and WhatsApp retires old ones after a few months. Before the fix below, restarting did not help: the bridge announced the same compiled number again. The session is fine: re-pairing is never the fix.
 
 **Fix.** The bridge reads the current version from web.whatsapp.com before connecting and after a 405 (at most once an hour) and switches to it by itself. The `WA version:` lines in the log say what happened:
 - `now announcing 2.3000.X instead of 2.3000.Y`: it switched and reconnected. Nothing to do.
